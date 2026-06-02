@@ -1,0 +1,10 @@
+{
+  "timezone": "America/New_York",
+  "calendarId": "primary",
+  "workEventColor": "11",
+  "workEventColorName": "Tomato",
+  "noEventsBeforeHour": 9,
+  "hotschedulesEmailLabel": "HotSchedules",
+  "shiftSyncIntervalHours": 4,
+  "lastShiftSync": "2026-06-02T21:28:17.282Z"
+}
