@@ -1,7 +1,7 @@
 import cron from "node-cron";
 import { Telegraf } from "telegraf";
 import { sendOwnerMessage } from "../bot/telegram.js";
-import { fetchHotSchedulesEmails, parseShiftsFromEmail, syncShiftsToCalendar } from "../tools/gmailTools.js";
+import { fetchHotSchedulesEmails, resolveLatestShifts, syncShiftsToCalendar } from "../tools/gmailTools.js";
 import { loadProfile } from "../storage/profile.js";
 import { isAuthenticated } from "../auth/google.js";
 
@@ -35,12 +35,12 @@ export async function runShiftSync(bot?: Telegraf): Promise<string> {
     const emails = await fetchHotSchedulesEmails(100);
     console.log(`[Scheduler] Found ${emails.length} HotSchedules emails`);
 
-    const allShifts = emails.flatMap((e) =>
-      parseShiftsFromEmail(e.body, e.subject),
-    );
+    // Emails are oldest→newest; later emails override earlier ones per date,
+    // and "Not Scheduled" days remove a previously-synced shift.
+    const allShifts = resolveLatestShifts(emails);
 
     if (allShifts.length === 0) {
-      return "No new shifts found in Gmail.";
+      return "No scheduled shifts found in Gmail.";
     }
 
     const result = await syncShiftsToCalendar(allShifts);
@@ -48,14 +48,15 @@ export async function runShiftSync(bot?: Telegraf): Promise<string> {
     const summary =
       `📅 *Shift Sync Complete*\n` +
       `✅ Created: ${result.created}\n` +
-      `⏭ Skipped (duplicates): ${result.skipped}` +
+      `🔄 Updated: ${result.updated}` +
       (result.errors.length > 0
         ? `\n⚠️ Errors: ${result.errors.length}\n${result.errors.join("\n")}`
         : "");
 
     console.log("[Scheduler]", summary);
 
-    if (bot && result.created > 0) {
+    // Only ping if something actually changed
+    if (bot && (result.created > 0 || result.updated > 0)) {
       await sendOwnerMessage(bot, summary);
     }
 

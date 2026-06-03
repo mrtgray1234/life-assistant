@@ -100,7 +100,7 @@ export function createBot(token: string): Telegraf {
       await ctx.reply(
         `✅ Done!\n` +
         `Created: ${result.created}\n` +
-        `Skipped (already exists): ${result.skipped}` +
+        `Updated: ${result.updated}` +
         (result.errors.length > 0 ? `\n⚠️ Errors: ${result.errors.join(", ")}` : ""),
       );
     } catch (err) {
@@ -143,7 +143,7 @@ export function createBot(token: string): Telegraf {
       await ctx.reply(`Found ${shifts.length} shift(s):\n${preview}\n\nAdding to calendar...`);
       const result = await syncShiftsToCalendar(shifts);
       await ctx.reply(
-        `✅ Done!\nCreated: ${result.created}\nSkipped: ${result.skipped}` +
+        `✅ Done!\nCreated: ${result.created}\nUpdated: ${result.updated}` +
         (result.errors.length > 0 ? `\n⚠️ ${result.errors.join(", ")}` : ""),
       );
     } catch (err) {

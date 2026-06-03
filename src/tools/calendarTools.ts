@@ -206,6 +206,7 @@ export async function createEvent(params: {
   description?: string;
   location?: string;
   colorId?: string;
+  id?: string; // optional deterministic ID to prevent duplicates
 }): Promise<CalendarEvent> {
   const cal = getCalendar();
   const profile = loadProfile();
@@ -218,6 +219,7 @@ export async function createEvent(params: {
     start: { dateTime: params.startDateTime, timeZone: profile.timezone },
     end: { dateTime: params.endDateTime, timeZone: profile.timezone },
   };
+  if (params.id) event.id = params.id;
 
   const res = await cal.events.insert({
     calendarId: profile.calendarId,
@@ -257,6 +259,50 @@ export async function updateEvent(
   });
 
   return toCalendarEvent(res.data);
+}
+
+/**
+ * Insert or update an event with a known ID. If the event already exists,
+ * its time/details are overwritten with the new values. Used for shift sync
+ * so a corrected schedule updates the same event rather than duplicating it.
+ */
+export async function upsertEvent(params: {
+  id: string;
+  summary: string;
+  startDateTime: string;
+  endDateTime: string;
+  description?: string;
+  colorId?: string;
+}): Promise<{ action: "created" | "updated" }> {
+  const cal = getCalendar();
+  const profile = loadProfile();
+
+  const body: calendar_v3.Schema$Event = {
+    id: params.id,
+    summary: params.summary,
+    description: params.description,
+    colorId: params.colorId,
+    status: "confirmed", // revive if previously cancelled/deleted
+    start: { dateTime: params.startDateTime, timeZone: profile.timezone },
+    end: { dateTime: params.endDateTime, timeZone: profile.timezone },
+  };
+
+  try {
+    await cal.events.insert({ calendarId: profile.calendarId, requestBody: body });
+    return { action: "created" };
+  } catch (err: unknown) {
+    const status = (err as { code?: number; status?: number })?.code ?? (err as { status?: number })?.status;
+    if (status === 409) {
+      // Already exists — overwrite it with the latest data
+      await cal.events.update({
+        calendarId: profile.calendarId,
+        eventId: params.id,
+        requestBody: body,
+      });
+      return { action: "updated" };
+    }
+    throw err;
+  }
 }
 
 export async function deleteEvent(eventId: string): Promise<{ success: boolean }> {

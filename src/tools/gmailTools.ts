@@ -2,7 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { google } from "googleapis";
 import { getOAuth2Client } from "../auth/google.js";
 import { loadProfile, updateProfile } from "../storage/profile.js";
-import { createEvent, listEvents } from "./calendarTools.js";
+import { createEvent, listEvents, upsertEvent } from "./calendarTools.js";
 
 let _anthropic: Anthropic | null = null;
 function getAnthropic() {
@@ -27,9 +27,8 @@ export interface ParsedShift {
 
 export async function fetchHotSchedulesEmails(
   maxResults = 20,
-): Promise<{ id: string; subject: string; body: string; date: string }[]> {
+): Promise<{ id: string; subject: string; body: string; date: string; sentAt: number }[]> {
   const gmail = getGmail();
-  const profile = loadProfile();
 
   // Search for HotSchedules schedule emails
   const query = 'from:@hotschedules.com subject:"schedule"';
@@ -53,13 +52,42 @@ export async function fetchHotSchedulesEmails(
     const headers = full.data.payload?.headers ?? [];
     const subject = headers.find((h) => h.name === "Subject")?.value ?? "";
     const dateHeader = headers.find((h) => h.name === "Date")?.value ?? "";
+    const sentAt = parseInt(full.data.internalDate ?? "0", 10);
 
     const body = extractEmailBody(full.data.payload);
 
-    results.push({ id: msg.id!, subject, body, date: dateHeader });
+    results.push({ id: msg.id!, subject, body, date: dateHeader, sentAt });
   }
 
+  // Oldest first → so when we apply shifts, newer emails overwrite older ones
+  results.sort((a, b) => a.sentAt - b.sentAt);
+
   return results;
+}
+
+/**
+ * Given emails (oldest→newest), build the authoritative shift per day.
+ * Later emails override earlier ones for the same date — so a corrected
+ * schedule replaces the original. A day a later email marks "Not Scheduled"
+ * removes any earlier shift for that day.
+ */
+export function resolveLatestShifts(
+  emails: { body: string; subject: string }[],
+): ParsedShift[] {
+  const byDate = new Map<string, ParsedShift>();
+
+  for (const email of emails) {
+    // Apply cancellations from this email first
+    for (const clearedDate of parseNotScheduledDates(email.body)) {
+      byDate.delete(clearedDate);
+    }
+    // Then apply this email's shifts (overwrites older ones for same date)
+    for (const shift of parseShiftsFromEmail(email.body, email.subject)) {
+      byDate.set(shift.date, shift);
+    }
+  }
+
+  return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
 }
 
 function extractEmailBody(payload: any): string {
@@ -182,6 +210,36 @@ export function parseShiftsFromEmail(body: string, _subject: string): ParsedShif
   }
 
   return shifts;
+}
+
+/**
+ * Find dates this email explicitly marks as NOT scheduled.
+ * Used to remove a previously-synced shift when a corrected email
+ * cancels that day.
+ */
+export function parseNotScheduledDates(body: string): string[] {
+  const lines = body
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const dateLineRe = /^(?:Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday),\s+(\w+ \d{1,2}, \d{4})/i;
+  const cleared: string[] = [];
+  let currentDate: string | null = null;
+
+  for (const line of lines) {
+    const dateMatch = line.match(dateLineRe);
+    if (dateMatch) {
+      currentDate = parseDate(dateMatch[1]);
+      continue;
+    }
+    if (line.includes("Not Scheduled") && currentDate) {
+      cleared.push(currentDate);
+      currentDate = null;
+    }
+  }
+
+  return cleared;
 }
 
 function parseDate(dateStr: string): string | null {
@@ -314,62 +372,55 @@ export async function syncSwapEmails(): Promise<ShiftSyncResult> {
 
 export interface ShiftSyncResult {
   created: number;
+  updated: number;
   skipped: number;
   errors: string[];
 }
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * Build a deterministic Google Calendar event ID for a shift, keyed by DATE only.
+ * One work shift per day → if the shift's time changes in a later email, the
+ * same event is updated in place instead of a second event being created.
+ * Event IDs must be base32hex: characters a-v and 0-9 only.
+ */
+function shiftEventId(date: string): string {
+  // date is "YYYY-MM-DD" — strip dashes, encode each digit into base32hex range
+  let id = "hsshift";
+  for (const ch of date.replace(/-/g, "")) {
+    const code = ch.charCodeAt(0);
+    id += "0123456789abcdefghijklmnopqrstuv"[code % 32];
+  }
+  return id;
+}
+
 export async function syncShiftsToCalendar(
   shifts: ParsedShift[],
 ): Promise<ShiftSyncResult> {
   const profile = loadProfile();
-  const result: ShiftSyncResult = { created: 0, skipped: 0, errors: [] };
+  const result: ShiftSyncResult = { created: 0, updated: 0, skipped: 0, errors: [] };
 
   if (shifts.length === 0) return result;
 
-  // Fetch all existing work events in one call covering the full date range
-  const dates = shifts.map((s) => s.date).sort();
-  const rangeStart = `${dates[0]}T00:00:00Z`;
-  const rangeEnd = `${dates[dates.length - 1]}T23:59:59Z`;
+  // One shift per day — keep the last one if the same date appears twice
+  const byDate = new Map<string, ParsedShift>();
+  for (const s of shifts) byDate.set(s.date, s);
 
-  let existing: Awaited<ReturnType<typeof listEvents>> = [];
-  try {
-    existing = await listEvents(rangeStart, rangeEnd, 500);
-  } catch (err) {
-    console.warn("Could not fetch existing events for duplicate check:", err);
-  }
-
-  // Build a set of already-synced shift keys: "YYYY-MM-DD|HH:MM"
-  const synced = new Set(
-    existing
-      .filter((e) => e.colorId === profile.workEventColor)
-      .map((e) => {
-        const d = e.start.slice(0, 10);
-        const t = e.start.slice(11, 16);
-        return `${d}|${t}`;
-      }),
-  );
-
-  for (const shift of shifts) {
-    const key = `${shift.date}|${shift.startTime}`;
-    if (synced.has(key)) {
-      result.skipped++;
-      continue;
-    }
-
+  for (const shift of byDate.values()) {
     try {
-      await createEvent({
+      const { action } = await upsertEvent({
+        id: shiftEventId(shift.date),
         summary: `Work — ${shift.role}`,
         startDateTime: `${shift.date}T${shift.startTime}:00`,
         endDateTime: `${shift.date}T${shift.endTime}:00`,
         description: `HotSchedules shift\n${shift.rawText}`,
         colorId: profile.workEventColor,
       });
-      result.created++;
-      synced.add(key); // prevent double-create within same batch
+      if (action === "created") result.created++;
+      else result.updated++;
       await delay(300); // stay well under Google's rate limit
-    } catch (err) {
+    } catch (err: unknown) {
       result.errors.push(`Failed for ${shift.date}: ${String(err)}`);
     }
   }
