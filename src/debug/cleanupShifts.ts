@@ -10,20 +10,31 @@ const { loadProfile } = await import("../storage/profile.js");
 
 const profile = loadProfile();
 
-// Look across a wide range — past 1 month to 1 year ahead
+// Wide range: 2 years back to 2 years ahead, to catch everything
 const start = new Date();
-start.setMonth(start.getMonth() - 1);
+start.setFullYear(start.getFullYear() - 2);
 const end = new Date();
-end.setFullYear(end.getFullYear() + 1);
+end.setFullYear(end.getFullYear() + 2);
 
+console.log("Scanning calendar for work shift events...");
 const events = await listEvents(start.toISOString(), end.toISOString(), 2500);
 
-// Match work shifts: correct color AND summary starts with "Work —"
+// Match anything that looks like a synced work shift:
+//   - the work color, OR
+//   - a title starting with "Work —"
 const workEvents = events.filter(
-  (e) => e.colorId === profile.workEventColor && e.summary.startsWith("Work —"),
+  (e) =>
+    e.colorId === profile.workEventColor ||
+    e.summary.startsWith("Work —") ||
+    e.summary.startsWith("Work -"),
 );
 
-console.log(`Found ${workEvents.length} work shift events to delete.`);
+console.log(`Found ${workEvents.length} work shift events to delete.\n`);
+
+if (workEvents.length === 0) {
+  console.log("Nothing to clean up.");
+  process.exit(0);
+}
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -39,4 +50,5 @@ for (const e of workEvents) {
   }
 }
 
-console.log(`\n✓ Deleted ${deleted} work shift events. You can now re-sync cleanly.`);
+console.log(`\n✓ Deleted ${deleted} of ${workEvents.length} work shift events.`);
+process.exit(0);

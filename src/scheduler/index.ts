@@ -12,6 +12,13 @@ import { isAuthenticated } from "../auth/google.js";
 export function registerScheduledJobs(bot: Telegraf): void {
   const profile = loadProfile();
 
+  // Sync is currently DISABLED. Set "syncEnabled": true in data/profile.json
+  // (and redeploy) to turn the automatic HotSchedules sync back on.
+  if (profile.syncEnabled !== true) {
+    console.log("[Scheduler] Shift sync is DISABLED (profile.syncEnabled is not true). Skipping.");
+    return;
+  }
+
   // Run shift sync every N hours (default: every 4 hours)
   const intervalHours = profile.shiftSyncIntervalHours ?? 4;
   const cronExpression = `0 */${intervalHours} * * *`; // e.g. "0 */4 * * *"

@@ -6,5 +6,6 @@
   "noEventsBeforeHour": 9,
   "hotschedulesEmailLabel": "HotSchedules",
   "shiftSyncIntervalHours": 4,
-  "lastShiftSync": "2026-06-02T21:28:17.282Z"
+  "lastShiftSync": "2026-06-02T21:28:17.282Z",
+  "syncEnabled": false
 }

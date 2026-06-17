@@ -14,6 +14,7 @@ export interface UserProfile {
   hotschedulesEmailLabel: string;
   shiftSyncIntervalHours: number;
   lastShiftSync: string | null;
+  syncEnabled?: boolean;
 }
 
 export function loadProfile(): UserProfile {
